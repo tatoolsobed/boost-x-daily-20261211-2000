@@ -1,71 +1,64 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const POST_URL =
-  /^https:\/\/(?:www\.|mobile\.)?(?:x\.com|twitter\.com)\/(?:i\/web\/status\/|[^/\s]+\/status\/)(\d+)(?:[?#].*)?$/;
+const STATUS_LINK =
+  /^https:\/\/(?:(?:www|mobile)\.)?(?:x|twitter)\.com\/(?:i\/web\/status|[^/\s]+\/status)\/(\d+)(?:[?#]\S*)?$/;
 
-function bail(reason: string): never {
-  console.error(`boost-entry: ${reason}`);
+function fail(message: string): never {
+  process.stderr.write(`posts-check: ${message}\n`);
   process.exit(1);
 }
 
-function idFromPost(value: unknown): string {
-  if (typeof value !== "string") {
-    bail("every posts entry must be a string URL");
+function statusIdOf(candidate: unknown, position: number): string {
+  if (typeof candidate !== "string") {
+    fail(`posts[${position}] is not a string`);
   }
-  const match = POST_URL.exec(value);
-  if (match === null) {
-    bail(`malformed X post URL: ${value}`);
+  const found = STATUS_LINK.exec(candidate);
+  if (found === null) {
+    fail(`posts[${position}] is not a well-formed X post URL: ${candidate}`);
   }
-  return match[1];
+  return found[1];
 }
 
-function run(): void {
-  const inputDir = process.env.MAKEFUN_BOT_DIR ?? "/bot";
-  const outputDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
-  const inputPath = join(inputDir, "POSTS.json");
-
-  let payload: Buffer;
+function checkedIds(raw: Buffer): string[] {
+  if (raw.byteLength === 0) {
+    fail("POSTS.json is empty");
+  }
+  let parsed: unknown;
   try {
-    payload = readFileSync(inputPath);
+    parsed = JSON.parse(raw.toString("utf8"));
   } catch {
-    bail(`could not read ${inputPath}`);
+    fail("POSTS.json is not valid JSON");
   }
-
-  if (payload.length === 0) {
-    bail("POSTS.json is empty (zero bytes)");
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    fail('POSTS.json must be an object with a "posts" array');
   }
-
-  let document: unknown;
-  try {
-    document = JSON.parse(payload.toString("utf8"));
-  } catch {
-    bail("POSTS.json does not contain valid JSON");
+  const list = (parsed as Record<string, unknown>).posts;
+  if (!Array.isArray(list)) {
+    fail('"posts" must be an array');
   }
-
-  if (document === null || typeof document !== "object" || Array.isArray(document)) {
-    bail('POSTS.json must be a JSON object holding a "posts" array');
+  if (list.length < 1 || list.length > 4) {
+    fail(`"posts" must hold 1 to 4 entries, found ${list.length}`);
   }
-
-  const entries = (document as { posts?: unknown }).posts;
-  if (!Array.isArray(entries)) {
-    bail('the "posts" field must be an array');
+  const ids = list.map((entry, index) => statusIdOf(entry, index));
+  if (new Set(ids).size !== ids.length) {
+    fail("two posts share the same status id");
   }
-  if (entries.length < 1 || entries.length > 4) {
-    bail(`expected between 1 and 4 posts, found ${entries.length}`);
-  }
-
-  const knownIds = new Set<string>();
-  for (const entry of entries) {
-    const id = idFromPost(entry);
-    if (knownIds.has(id)) {
-      bail(`status id ${id} appears more than once`);
-    }
-    knownIds.add(id);
-  }
-
-  mkdirSync(outputDir, { recursive: true });
-  writeFileSync(join(outputDir, "POSTS.json"), payload);
+  return ids;
 }
 
-run();
+const sourceDir = process.env.MAKEFUN_BOT_DIR ?? "/bot";
+const targetDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
+const sourcePath = join(sourceDir, "POSTS.json");
+
+let bytes: Buffer;
+try {
+  bytes = readFileSync(sourcePath);
+} catch {
+  fail(`cannot read ${sourcePath}`);
+}
+
+checkedIds(bytes);
+
+mkdirSync(targetDir, { recursive: true });
+writeFileSync(join(targetDir, "POSTS.json"), bytes);
